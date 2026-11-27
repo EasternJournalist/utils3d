@@ -860,15 +860,31 @@ def skew_symmetric(v: Tensor):
 
 
 def rotation_matrix_from_vectors(v1: Tensor, v2: Tensor):
-    "Rotation matrix that rotates v1 to v2"
-    I = torch.eye(3).to(v1)
-    v1 = F.normalize(v1, dim=-1)
-    v2 = F.normalize(v2, dim=-1)
-    v = torch.cross(v1, v2, dim=-1)
-    c = torch.sum(v1 * v2, dim=-1)
-    K = skew_symmetric(v)
-    R = I + K + (1 / (1 + c))[None, None] * (K @ K)
-    return R
+    """Return the shortest-arc rotation mapping the direction of v1 to v2.
+
+    Inputs have shape (..., 3), broadcastable leading dimensions and finite,
+    nonzero norms. The result has shape (..., 3, 3) and acts on column vectors.
+    For numerically antiparallel vectors, choose a deterministic perpendicular axis using
+    the coordinate axis least aligned with v1; the rotation is not unique there.
+    """
+    if v1.shape[-1:] != (3,) or v2.shape[-1:] != (3,):
+        raise ValueError("Expected vectors of shape (..., 3)")
+    norm1, norm2 = v1.norm(dim=-1, keepdim=True), v2.norm(dim=-1, keepdim=True)
+    if not ((torch.isfinite(norm1) & (norm1 > 0)).all() & (torch.isfinite(norm2) & (norm2 > 0)).all()):
+        raise ValueError("Vectors must have finite, nonzero norms")
+    v1, v2 = torch.broadcast_tensors(v1 / norm1, v2 / norm2)
+    I = torch.eye(3, device=v1.device, dtype=v1.dtype)
+    v = torch.linalg.cross(v1, v2)
+    # Remove parallel roundoff before normalizing a nearly zero cross product.
+    v = v - (v * v1).sum(dim=-1, keepdim=True) * v1
+    s = v.norm(dim=-1, keepdim=True)
+    c = (v1 * v2).sum(dim=-1).clamp(-1, 1)[..., None, None]
+    # Choose a valid axis even for collinear inputs, without dividing by 1 + cos(theta).
+    perpendicular = torch.linalg.cross(v1, I[v1.abs().argmin(dim=-1)])
+    perpendicular = perpendicular / perpendicular.norm(dim=-1, keepdim=True)
+    tolerance = 4 * torch.finfo(v.dtype).eps
+    axis = torch.where(s > tolerance, v / s.clamp_min(tolerance), perpendicular)
+    return c * I + (1 - c) * axis[..., :, None] * axis[..., None, :] + skew_symmetric(v)
 
 
 def _angle_from_tan(

@@ -1078,15 +1078,31 @@ def skew_symmetric(v: ndarray):
 
 
 def rotation_matrix_from_vectors(v1: ndarray, v2: ndarray):
-    "Rotation matrix that rotates v1 to v2"
+    """Return the shortest-arc rotation mapping the direction of v1 to v2.
+
+    Inputs have shape (..., 3), broadcastable leading dimensions and finite,
+    nonzero norms. The result has shape (..., 3, 3) and acts on column vectors.
+    For numerically antiparallel vectors, choose a deterministic perpendicular axis using
+    the coordinate axis least aligned with v1; the rotation is not unique there.
+    """
+    if v1.shape[-1:] != (3,) or v2.shape[-1:] != (3,):
+        raise ValueError("Expected vectors of shape (..., 3)")
+    norm1, norm2 = lite_norm(v1, axis=-1)[..., None], lite_norm(v2, axis=-1)[..., None]
+    if not ((np.isfinite(norm1) & (norm1 > 0)).all() and (np.isfinite(norm2) & (norm2 > 0)).all()):
+        raise ValueError("Vectors must have finite, nonzero norms")
+    v1, v2 = np.broadcast_arrays(v1 / norm1, v2 / norm2)
     I = np.eye(3, dtype=v1.dtype)
-    v1 = v1 / lite_norm(v1, axis=-1)[..., None]
-    v2 = v2 / lite_norm(v2, axis=-1)[..., None]
     v = np.cross(v1, v2, axis=-1)
-    c = lite_dot(v1, v2, axis=-1)
-    K = skew_symmetric(v)
-    R = I + K + (1 / (1 + c)).astype(v1.dtype)[None, None] * (K @ K)    # Avoid numpy's default type casting for scalars
-    return R
+    # Remove parallel roundoff before normalizing a nearly zero cross product.
+    v = v - lite_dot(v, v1, axis=-1)[..., None] * v1
+    s = lite_norm(v, axis=-1)[..., None]
+    c = np.clip(lite_dot(v1, v2, axis=-1), -1, 1)[..., None, None]
+    # Choose a valid axis even for collinear inputs, without dividing by 1 + cos(theta).
+    perpendicular = np.cross(v1, I[np.abs(v1).argmin(axis=-1)], axis=-1)
+    perpendicular = perpendicular / lite_norm(perpendicular, axis=-1)[..., None]
+    tolerance = 4 * np.finfo(v.dtype).eps
+    axis = np.where(s > tolerance, v / np.maximum(s, tolerance), perpendicular)
+    return c * I + (1 - c) * axis[..., :, None] * axis[..., None, :] + skew_symmetric(v)
 
 
 def axis_angle_to_matrix(axis_angle: ndarray) -> ndarray:
